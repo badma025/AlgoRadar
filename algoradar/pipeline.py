@@ -1,9 +1,14 @@
 from __future__ import annotations
 
+import json
+import os
 from dataclasses import dataclass
+from pathlib import Path
+import time
 from typing import Any
 
 import pandas as pd
+import urllib.request
 
 from .codeforces import CodeforcesClient
 from .config import DEFAULT_SUBMISSION_LIMIT
@@ -24,6 +29,41 @@ from .sample_data import make_sample_bundle
 from .weakness import classify_weakness, predict_weakness_with_model, train_weakness_model
 
 
+# #region debug-point D:debug-reporter
+def _debug_event(hypothesis_id: str, location: str, msg: str, data: dict[str, Any]) -> None:
+    env_path = Path(".dbg") / "deploy-502-fetch.env"
+    debug_url = os.environ.get("DEBUG_SERVER_URL", "http://127.0.0.1:7777/event")
+    session_id = os.environ.get("DEBUG_SESSION_ID", "deploy-502-fetch")
+    if env_path.exists():
+        try:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                if line.startswith("DEBUG_SERVER_URL="):
+                    debug_url = line.split("=", 1)[1].strip() or debug_url
+                elif line.startswith("DEBUG_SESSION_ID="):
+                    session_id = line.split("=", 1)[1].strip() or session_id
+        except OSError:
+            pass
+    payload = {
+        "sessionId": session_id,
+        "runId": os.environ.get("DEBUG_RUN_ID", "pre-fix"),
+        "hypothesisId": hypothesis_id,
+        "location": location,
+        "msg": msg,
+        "data": data,
+        "ts": int(time.time() * 1000),
+    }
+    try:
+        request = urllib.request.Request(
+            debug_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        urllib.request.urlopen(request, timeout=0.6).read()
+    except Exception:
+        pass
+
+
+# #endregion
 @dataclass
 class AnalysisResult:
     handle: str
@@ -57,6 +97,22 @@ def run_analysis(
     include_recommendations: bool = True,
     include_semantic: bool = True,
 ) -> AnalysisResult:
+    started = time.perf_counter()
+    # #region debug-point D:run-analysis-start
+    _debug_event(
+        "D",
+        "algoradar/pipeline.py:run_analysis",
+        "[DEBUG] run_analysis start",
+        {
+            "handle": handle,
+            "submission_limit": submission_limit,
+            "prefer_transformer": prefer_transformer,
+            "use_sample": use_sample,
+            "include_recommendations": include_recommendations,
+            "include_semantic": include_semantic,
+        },
+    )
+    # #endregion
     if use_sample:
         bundle = make_sample_bundle(handle)
     else:
@@ -98,7 +154,7 @@ def run_analysis(
         semantic_method = "tfidf-fallback"
         similar_harder = pd.DataFrame()
 
-    return AnalysisResult(
+    result = AnalysisResult(
         handle=handle,
         source=bundle["source"],
         profile=profile,
@@ -120,6 +176,24 @@ def run_analysis(
         similar_harder=similar_harder,
         progress=build_progress_frame(submissions, profile),
     )
+    # #region debug-point D:run-analysis-finish
+    _debug_event(
+        "D",
+        "algoradar/pipeline.py:run_analysis",
+        "[DEBUG] run_analysis finish",
+        {
+            "handle": handle,
+            "source": bundle["source"],
+            "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+            "submissions": int(len(submissions)),
+            "ratings": int(len(ratings)),
+            "problems": int(len(problems)),
+            "recommendations": int(len(recommendations)),
+            "semantic_method": semantic_method,
+        },
+    )
+    # #endregion
+    return result
 
 
 def build_progress_frame(submissions: pd.DataFrame, profile: dict[str, Any] | None = None) -> pd.DataFrame:

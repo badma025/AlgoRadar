@@ -2,8 +2,10 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import time
+import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -51,6 +53,41 @@ CORE_LEETCODE_TAGS = {
 }
 
 
+# #region debug-point A:debug-reporter
+def _debug_event(hypothesis_id: str, location: str, msg: str, data: dict[str, Any]) -> None:
+    env_path = Path(".dbg") / "deploy-502-fetch.env"
+    debug_url = os.environ.get("DEBUG_SERVER_URL", "http://127.0.0.1:7777/event")
+    session_id = os.environ.get("DEBUG_SESSION_ID", "deploy-502-fetch")
+    if env_path.exists():
+        try:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                if line.startswith("DEBUG_SERVER_URL="):
+                    debug_url = line.split("=", 1)[1].strip() or debug_url
+                elif line.startswith("DEBUG_SESSION_ID="):
+                    session_id = line.split("=", 1)[1].strip() or session_id
+        except OSError:
+            pass
+    payload = {
+        "sessionId": session_id,
+        "runId": os.environ.get("DEBUG_RUN_ID", "pre-fix"),
+        "hypothesisId": hypothesis_id,
+        "location": location,
+        "msg": msg,
+        "data": data,
+        "ts": int(time.time() * 1000),
+    }
+    try:
+        request = urllib.request.Request(
+            debug_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        urllib.request.urlopen(request, timeout=0.6).read()
+    except Exception:
+        pass
+
+
+# #endregion
 @dataclass
 class PlatformAnalysis:
     platform: str
@@ -447,21 +484,55 @@ def _fetch_leetcode(username: str) -> dict[str, Any]:
       }
     }
     """
-    response = requests.post(
-        LEETCODE_GRAPHQL_URL,
-        json={"query": query, "variables": {"username": username}},
-        headers={
-            "User-Agent": USER_AGENT,
-            "Referer": f"https://leetcode.com/{username}/",
-            "Content-Type": "application/json",
-        },
-        timeout=REQUEST_TIMEOUT_SECONDS,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    if payload.get("errors"):
-        raise RuntimeError(payload["errors"][0].get("message", "LeetCode GraphQL error"))
-    return payload.get("data", {})
+    started = time.perf_counter()
+    try:
+        response = requests.post(
+            LEETCODE_GRAPHQL_URL,
+            json={"query": query, "variables": {"username": username}},
+            headers={
+                "User-Agent": USER_AGENT,
+                "Referer": f"https://leetcode.com/{username}/",
+                "Content-Type": "application/json",
+            },
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+        # #region debug-point A:leetcode-profile-response
+        _debug_event(
+            "A",
+            "algoradar/platforms.py:_fetch_leetcode",
+            "[DEBUG] LeetCode profile HTTP response",
+            {"username": username, "status_code": response.status_code, "elapsed_ms": elapsed_ms},
+        )
+        # #endregion
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("errors"):
+            # #region debug-point B:leetcode-profile-payload-error
+            _debug_event(
+                "B",
+                "algoradar/platforms.py:_fetch_leetcode",
+                "[DEBUG] LeetCode profile payload error",
+                {"username": username, "errors": payload.get("errors", [])[:1], "elapsed_ms": elapsed_ms},
+            )
+            # #endregion
+            raise RuntimeError(payload["errors"][0].get("message", "LeetCode GraphQL error"))
+        return payload.get("data", {})
+    except Exception as exc:
+        # #region debug-point C:leetcode-profile-exception
+        _debug_event(
+            "C",
+            "algoradar/platforms.py:_fetch_leetcode",
+            "[DEBUG] LeetCode profile exception",
+            {
+                "username": username,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+                "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+            },
+        )
+        # #endregion
+        raise
 
 
 def lookup_leetcode_problem(slug_or_url: str, force_refresh: bool = False) -> dict[str, Any]:
@@ -656,18 +727,44 @@ def _fetch_leetcode_problem_pages() -> dict[str, Any]:
 
 
 def _fetch_codechef_html(handle: str) -> str:
-    response = requests.get(
-        f"https://www.codechef.com/users/{handle}",
-        headers={
-            "User-Agent": USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml",
-        },
-        timeout=REQUEST_TIMEOUT_SECONDS,
-    )
-    if response.status_code == 404:
-        return "CODECHEF_PROFILE_404"
-    response.raise_for_status()
-    return response.text
+    started = time.perf_counter()
+    try:
+        response = requests.get(
+            f"https://www.codechef.com/users/{handle}",
+            headers={
+                "User-Agent": USER_AGENT,
+                "Accept": "text/html,application/xhtml+xml",
+            },
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+        # #region debug-point A:codechef-profile-response
+        _debug_event(
+            "A",
+            "algoradar/platforms.py:_fetch_codechef_html",
+            "[DEBUG] CodeChef profile HTTP response",
+            {"handle": handle, "status_code": response.status_code, "elapsed_ms": elapsed_ms},
+        )
+        # #endregion
+        if response.status_code == 404:
+            return "CODECHEF_PROFILE_404"
+        response.raise_for_status()
+        return response.text
+    except Exception as exc:
+        # #region debug-point C:codechef-profile-exception
+        _debug_event(
+            "C",
+            "algoradar/platforms.py:_fetch_codechef_html",
+            "[DEBUG] CodeChef profile exception",
+            {
+                "handle": handle,
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+                "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+            },
+        )
+        # #endregion
+        raise
 
 
 def _fetch_codechef_problems(low: int, high: int, force_refresh: bool = False) -> pd.DataFrame:
@@ -702,28 +799,62 @@ def _fetch_codechef_problems(low: int, high: int, force_refresh: bool = False) -
 
 
 def _fetch_codechef_problem_page(low: int, high: int) -> dict[str, Any]:
-    response = requests.get(
-        CODECHEF_PROBLEM_URL,
-        params={
-            "sort_by": "difficulty_rating",
-            "sorting_order": "asc",
-            "start_rating": low,
-            "end_rating": high,
-            "limit": CODECHEF_PROBLEM_LIMIT,
-            "offset": 0,
-        },
-        headers={
-            "User-Agent": USER_AGENT,
-            "Referer": "https://www.codechef.com/practice-old/tags",
-            "Accept": "application/json,text/plain,*/*",
-        },
-        timeout=REQUEST_TIMEOUT_SECONDS,
-    )
-    response.raise_for_status()
-    payload = response.json()
-    if payload.get("status") not in {None, "success"}:
-        raise RuntimeError(payload.get("message", "CodeChef practice API error"))
-    return payload
+    started = time.perf_counter()
+    try:
+        response = requests.get(
+            CODECHEF_PROBLEM_URL,
+            params={
+                "sort_by": "difficulty_rating",
+                "sorting_order": "asc",
+                "start_rating": low,
+                "end_rating": high,
+                "limit": CODECHEF_PROBLEM_LIMIT,
+                "offset": 0,
+            },
+            headers={
+                "User-Agent": USER_AGENT,
+                "Referer": "https://www.codechef.com/practice-old/tags",
+                "Accept": "application/json,text/plain,*/*",
+            },
+            timeout=REQUEST_TIMEOUT_SECONDS,
+        )
+        elapsed_ms = round((time.perf_counter() - started) * 1000, 1)
+        # #region debug-point A:codechef-problems-response
+        _debug_event(
+            "A",
+            "algoradar/platforms.py:_fetch_codechef_problem_page",
+            "[DEBUG] CodeChef problems HTTP response",
+            {"range": [low, high], "status_code": response.status_code, "elapsed_ms": elapsed_ms},
+        )
+        # #endregion
+        response.raise_for_status()
+        payload = response.json()
+        if payload.get("status") not in {None, "success"}:
+            # #region debug-point B:codechef-problems-payload-error
+            _debug_event(
+                "B",
+                "algoradar/platforms.py:_fetch_codechef_problem_page",
+                "[DEBUG] CodeChef problems payload error",
+                {"range": [low, high], "status": payload.get("status"), "message": payload.get("message", "")},
+            )
+            # #endregion
+            raise RuntimeError(payload.get("message", "CodeChef practice API error"))
+        return payload
+    except Exception as exc:
+        # #region debug-point C:codechef-problems-exception
+        _debug_event(
+            "C",
+            "algoradar/platforms.py:_fetch_codechef_problem_page",
+            "[DEBUG] CodeChef problems exception",
+            {
+                "range": [low, high],
+                "error_type": type(exc).__name__,
+                "error": str(exc),
+                "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+            },
+        )
+        # #endregion
+        raise
 
 
 def _leetcode_profile(username: str, payload: dict[str, Any]) -> dict[str, Any]:

@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import json
 import inspect
+import os
+from pathlib import Path
+import time
+import urllib.request
 
 import pandas as pd
 import plotly.graph_objects as go
@@ -20,6 +25,43 @@ st.set_page_config(
 )
 
 _STRETCH_SUPPORT_CACHE: dict[str, bool] = {}
+
+
+# #region debug-point D:debug-reporter
+def _debug_event(hypothesis_id: str, location: str, msg: str, data: dict) -> None:
+    env_path = Path(".dbg") / "deploy-502-fetch.env"
+    debug_url = os.environ.get("DEBUG_SERVER_URL", "http://127.0.0.1:7777/event")
+    session_id = os.environ.get("DEBUG_SESSION_ID", "deploy-502-fetch")
+    if env_path.exists():
+        try:
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                if line.startswith("DEBUG_SERVER_URL="):
+                    debug_url = line.split("=", 1)[1].strip() or debug_url
+                elif line.startswith("DEBUG_SESSION_ID="):
+                    session_id = line.split("=", 1)[1].strip() or session_id
+        except OSError:
+            pass
+    payload = {
+        "sessionId": session_id,
+        "runId": os.environ.get("DEBUG_RUN_ID", "pre-fix"),
+        "hypothesisId": hypothesis_id,
+        "location": location,
+        "msg": msg,
+        "data": data,
+        "ts": int(time.time() * 1000),
+    }
+    try:
+        request = urllib.request.Request(
+            debug_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        urllib.request.urlopen(request, timeout=0.6).read()
+    except Exception:
+        pass
+
+
+# #endregion
 
 
 def stretch_kwargs(component) -> dict[str, bool | str]:
@@ -44,7 +86,24 @@ def cached_analysis(
 ):
     from algoradar.pipeline import run_analysis
 
-    return run_analysis(
+    started = time.perf_counter()
+    # #region debug-point D:cached-analysis-start
+    _debug_event(
+        "D",
+        "app.py:cached_analysis",
+        "[DEBUG] cached_analysis start",
+        {
+            "handle": handle,
+            "force_refresh": force_refresh,
+            "prefer_transformer": prefer_transformer,
+            "use_sample": use_sample,
+            "submission_limit": submission_limit,
+            "include_recommendations": include_recommendations,
+            "include_semantic": include_semantic,
+        },
+    )
+    # #endregion
+    result = run_analysis(
         handle=handle,
         force_refresh=force_refresh,
         prefer_transformer=prefer_transformer,
@@ -53,6 +112,15 @@ def cached_analysis(
         include_recommendations=include_recommendations,
         include_semantic=include_semantic,
     )
+    # #region debug-point D:cached-analysis-finish
+    _debug_event(
+        "D",
+        "app.py:cached_analysis",
+        "[DEBUG] cached_analysis finish",
+        {"handle": handle, "elapsed_ms": round((time.perf_counter() - started) * 1000, 1), "source": result.source},
+    )
+    # #endregion
+    return result
 
 
 @st.cache_resource(show_spinner=False)
@@ -62,12 +130,39 @@ def cached_external_analysis(
     force_refresh: bool,
     include_recommendations: bool,
 ):
-    return analyze_external_platforms(
+    started = time.perf_counter()
+    # #region debug-point D:cached-external-start
+    _debug_event(
+        "D",
+        "app.py:cached_external_analysis",
+        "[DEBUG] cached_external_analysis start",
+        {
+            "leetcode_handle": leetcode_handle,
+            "codechef_handle": codechef_handle,
+            "force_refresh": force_refresh,
+            "include_recommendations": include_recommendations,
+        },
+    )
+    # #endregion
+    result = analyze_external_platforms(
         leetcode_handle=leetcode_handle,
         codechef_handle=codechef_handle,
         force_refresh=force_refresh,
         include_recommendations=include_recommendations,
     )
+    # #region debug-point D:cached-external-finish
+    _debug_event(
+        "D",
+        "app.py:cached_external_analysis",
+        "[DEBUG] cached_external_analysis finish",
+        {
+            "elapsed_ms": round((time.perf_counter() - started) * 1000, 1),
+            "keys": sorted(result.keys()),
+            "statuses": {key: value.status for key, value in result.items()},
+        },
+    )
+    # #endregion
+    return result
 
 
 @st.cache_data(show_spinner=False)
