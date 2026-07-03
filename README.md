@@ -437,7 +437,7 @@ streamlit run app.py
 For Anaconda users, avoid the base environment:
 
 ```bash
-conda create -n algoradar python=3.12 -y
+conda create -n algoradar python=3.14 -y
 conda activate algoradar
 python -m pip install --upgrade pip
 python -m pip install --upgrade -r requirements.txt
